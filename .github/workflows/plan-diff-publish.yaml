@@ -1,0 +1,51 @@
+name: Terraform plan review
+on:
+  workflow_call:
+    inputs:
+      fail-on:
+        description: Fail the check on "warning", "caution" or "never". An errored plan always fails.
+        type: string
+        default: never
+permissions: {}
+jobs:
+  publish:
+    # No cloud credentials here: this job only reads redacted reports and writes the PR comment.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out trusted publisher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: engine
+          persist-credentials: false
+      - name: Download redacted reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: plan-diff-*
+          path: reports
+          merge-multiple: true
+      - name: Render review
+        id: render
+        continue-on-error: true
+        env:
+          FAIL_ON: ${{ inputs.fail-on }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -I -c "import sys; sys.path.insert(0, 'engine'); from plan_diff.cli import main; sys.exit(main())" \
+            render reports/*.json -o comment.md --head "$HEAD_SHA" --fail-on "$FAIL_ON"
+      - name: Create or update the PR comment
+        if: hashFiles('comment.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I -c "import sys; sys.path.insert(0, 'engine'); from plan_diff.cli import main; sys.exit(main())" \
+            publish comment.md
+      - name: Apply fail-on
+        if: steps.render.outcome != 'success'
+        run: exit 1
