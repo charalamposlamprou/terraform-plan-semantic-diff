@@ -1,0 +1,82 @@
+name: Terraform plan review / analyze
+description: >-
+  Turn one environment's Terraform plan into a redacted review report and upload it for the
+  publish workflow. The raw plan never leaves the job.
+inputs:
+  name:
+    description: Environment name shown in the review, e.g. production.
+    required: true
+  plan-json:
+    description: Output of `terraform show -json plan.tfplan`.
+    required: true
+  plan-text:
+    description: Optional output of `terraform show -no-color plan.tfplan`, shown collapsed.
+    required: false
+    default: ''
+  config:
+    description: The PR's review policy file.
+    required: false
+    default: .plan-diff.yaml
+  base-config:
+    description: >-
+      The base branch's review policy file. When given, ignoreAddresses is read from it only,
+      so a pull request cannot silence its own warnings.
+    required: false
+    default: ''
+outputs:
+  errored:
+    description: '"true" when Terraform reported the plan as errored.'
+    value: ${{ steps.analyze.outputs.errored }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      id: python
+      with:
+        python-version: '3.12'
+        update-environment: false
+    - name: Install the pinned engine dependencies
+      shell: bash
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+        ENGINE: ${{ github.action_path }}/..
+      run: |
+        "$PYTHON" -m venv "$RUNNER_TEMP/plan-diff-venv"
+        "$RUNNER_TEMP/plan-diff-venv/bin/python" -m pip install --quiet --require-hashes -r "$ENGINE/ci/runtime.lock"
+    - name: Analyze and redact the plan
+      id: analyze
+      shell: bash
+      env:
+        ENGINE: ${{ github.action_path }}/..
+        NAME: ${{ inputs.name }}
+        PLAN_JSON: ${{ inputs.plan-json }}
+        PLAN_TEXT: ${{ inputs.plan-text }}
+        CONFIG: ${{ inputs.config }}
+        BASE_CONFIG: ${{ inputs.base-config }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/plan-diff-report"
+        args=(analyze "$NAME" "$PLAN_JSON" --config "$CONFIG" -o "$RUNNER_TEMP/plan-diff-report/$NAME.json")
+        if [ -n "$PLAN_TEXT" ]; then args+=(--text "$PLAN_TEXT"); fi
+        if [ -n "$BASE_CONFIG" ]; then args+=(--base-config "$BASE_CONFIG"); fi
+        status=0
+        "$RUNNER_TEMP/plan-diff-venv/bin/python" -I -c \
+          "import sys; sys.path.insert(0, sys.argv.pop(1)); from plan_diff.cli import main; sys.exit(main())" \
+          "$ENGINE" "${args[@]}" || status=$?
+        # 1 means an errored plan: its report is still uploaded so the review can say so.
+        if [ "$status" -gt 1 ]; then exit "$status"; fi
+        echo "errored=$([ "$status" -eq 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+    - name: Upload the redacted report
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: plan-diff-${{ inputs.name }}
+        path: ${{ runner.temp }}/plan-diff-report/${{ inputs.name }}.json
+        if-no-files-found: error
+        retention-days: 1
+    - name: Fail on an errored plan
+      if: steps.analyze.outputs.errored == 'true'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        echo "Terraform reported the $NAME plan as errored." >&2
+        exit 1

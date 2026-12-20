@@ -1,6 +1,7 @@
 # AWS Emulator (https://github.com/aws/aws-emulator) has no prebuilt image; this follows
 # the upstream "Getting started with Docker" guide, selecting the RPM for the build platform.
-FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
+# Upstream publishes only a moving "latest" RPM, so the package itself cannot be pinned.
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal@sha256:115cd96018a95d1e173735e9f947986b0fe2bd6015e4e3f6e9dea9130f303c65
 ARG TARGETARCH
 RUN case "${TARGETARCH}" in \
       amd64) arch=x86_64 ;; \
