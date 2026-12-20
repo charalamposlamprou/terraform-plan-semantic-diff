@@ -1,0 +1,20 @@
+services:
+  aws-emulator:
+    build:
+      context: tests/emulator
+    image: plan-diff/aws-emulator:local
+    # Run as the host user so the files the emulator writes to the shared directory are readable on Linux.
+    user: "${EMULATOR_UID:-1000}:${EMULATOR_GID:-1000}"
+    command: ["-p", "9297"]
+    ports:
+      # Bind to loopback only so the emulator is not exposed to the network.
+      - "127.0.0.1:9297:9297"
+    environment:
+      # Same HOME inside and outside the container so the generated config paths resolve on the host.
+      HOME: ${HOME}
+      EMULATOR_TELEMETRY: "off"
+    volumes:
+      # The emulator writes per-run credentials, config, and its CA certificate to ~/.aws/emulator/9297/.
+      - ${HOME}/.aws/emulator:${HOME}/.aws/emulator
+    mem_limit: 2g
+    memswap_limit: 2g
