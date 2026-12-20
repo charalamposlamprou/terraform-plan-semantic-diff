@@ -1,6 +1,6 @@
 locals {
   name        = "shop-${var.environment}"
-  bastion_ami = "ami-00000010000000000"
+  bastion_ami = "ami-000000100003eb780"
 }
 
 data "aws_availability_zones" "available" {
@@ -36,7 +36,12 @@ resource "aws_eip" "nat" {
   domain = "vpc"
 }
 
-resource "aws_nat_gateway" "this" {
+moved {
+  from = aws_nat_gateway.this
+  to   = aws_nat_gateway.main
+}
+
+resource "aws_nat_gateway" "main" {
   allocation_id = aws_eip.nat.id
   subnet_id     = aws_subnet.public.id
   tags          = { Name = local.name }
@@ -47,11 +52,11 @@ resource "aws_security_group" "bastion" {
   vpc_id = aws_vpc.main.id
 
   ingress {
-    description = "SSH from the office VPN"
+    description = "SSH from anywhere during the VPN migration"
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["10.20.0.0/16"]
+    cidr_blocks = ["0.0.0.0/0"]
   }
 
   egress {
@@ -88,14 +93,9 @@ resource "aws_db_instance" "main" {
   db_subnet_group_name      = aws_db_subnet_group.main.name
   storage_encrypted         = true
   backup_retention_period   = 7
-  deletion_protection       = true
+  deletion_protection       = false # Off for the engine upgrade
   skip_final_snapshot       = false
   final_snapshot_identifier = "${local.name}-db-final"
-}
-
-resource "aws_s3_bucket" "legacy_reports" {
-  count  = var.environment == "production" ? 1 : 0
-  bucket = "${local.name}-legacy-reports"
 }
 
 resource "aws_ecs_cluster" "main" {
@@ -131,7 +131,7 @@ resource "aws_ecs_service" "api" {
 
 resource "aws_launch_template" "workers" {
   name_prefix   = "${local.name}-workers-"
-  image_id      = local.bastion_ami
+  image_id      = "ami-00000010000000000"
   instance_type = "t3.small"
 }
 
@@ -152,4 +152,16 @@ resource "aws_autoscaling_group" "workers" {
     value               = "${local.name}-worker"
     propagate_at_launch = true
   }
+}
+
+resource "aws_iam_policy" "ci_deploy" {
+  name = "${local.name}-ci-deploy"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["ecs:UpdateService", "ecs:DescribeServices", "iam:PassRole"]
+      Resource = "*"
+    }]
+  })
 }
