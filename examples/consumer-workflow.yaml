@@ -1,0 +1,90 @@
+# Save as .github/workflows/terraform-plan-review.yaml in your infrastructure repository.
+# Replace the two pins below with a release commit SHA from this project's Releases page.
+name: Terraform plan review
+
+on:
+  # Not pull_request_target: planning runs the PR's Terraform code, so it must never run with
+  # the base repository's privileges on behalf of a fork.
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: terraform-plan-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    # Forks get no cloud credentials and no review.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One root with per-environment files. For one root per environment, point dir at it.
+          - env: staging
+            dir: infra
+            role: arn:aws:iam::111111111111:role/terraform-plan-readonly
+          - env: production
+            dir: infra
+            role: arn:aws:iam::222222222222:role/terraform-plan-readonly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Bind the role's OIDC trust to this environment and protect it with required reviewers
+    # or branch rules as your threat model needs.
+    environment: ${{ matrix.env }}-plan
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the base branch's review policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .base
+          sparse-checkout: .plan-diff.yaml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ matrix.role }}
+          aws-region: us-east-1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+      - name: Plan
+        working-directory: ${{ matrix.dir }}
+        env:
+          ENV: ${{ matrix.env }}
+          TF_IN_AUTOMATION: '1'
+          TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+        run: |
+          terraform init -input=false -lockfile=readonly -backend-config="envs/$ENV.backend.hcl"
+          # A read-only role cannot take the state lock.
+          terraform plan -input=false -lock=false -var-file="envs/$ENV.tfvars" -out="$RUNNER_TEMP/plan.tfplan"
+          terraform show -json "$RUNNER_TEMP/plan.tfplan" > "$RUNNER_TEMP/plan.json"
+          terraform show -no-color "$RUNNER_TEMP/plan.tfplan" > "$RUNNER_TEMP/plan.txt"
+      - name: Analyze (only the redacted report is uploaded)
+        uses: charalamposlamprou/terraform-plan-semantic-diff/analyze@0000000000000000000000000000000000000000 # vX.Y.Z
+        with:
+          name: ${{ matrix.env }}
+          plan-json: ${{ runner.temp }}/plan.json
+          plan-text: ${{ runner.temp }}/plan.txt
+          config: .plan-diff.yaml
+          base-config: .base/.plan-diff.yaml
+
+  review:
+    needs: plan
+    # Publish even when one environment failed, so the comment shows what did plan.
+    if: always() && needs.plan.result != 'skipped' && needs.plan.result != 'cancelled'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: charalamposlamprou/terraform-plan-semantic-diff/.github/workflows/plan-diff-publish.yaml@0000000000000000000000000000000000000000 # vX.Y.Z
+    with:
+      fail-on: caution

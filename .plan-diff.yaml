@@ -1,0 +1,13 @@
+version: 1
+# Environment labels that get capacity and size warnings. Matched case-insensitively.
+productionEnvironments: [production]
+# Values to redact even where the provider does not mark them sensitive.
+sensitiveAttributes:
+  - aws_ssm_parameter.value
+  - "*.master_password"
+# Extra types whose destroy or replace is a caution, on top of the built-in list.
+statefulTypes:
+  - aws_timestreamwrite_table
+# Addresses that never raise warnings. Only the base branch's list applies when it is passed.
+ignoreAddresses:
+  - null_resource.*
